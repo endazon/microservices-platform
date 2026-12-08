@@ -30,7 +30,9 @@ worker を Codex 等へ差し替える場合や、失敗時の切り戻しを設
 - [ ] **Anthropic API キー**（従量課金）… プロファイル `api`
 - [ ] **GitHub Copilot**（coding agent / IDE 補完）… プロファイル `copilot`
 
-> `claude-code` と `api` は配置ファイルが同一で、**設定するシークレットと課金方式だけ**が異なる。
+> `claude-code` と `api` は配置ファイルが同一で、**ローカルの認証と課金方式だけ**が異なる。
+> **GitHub Actions（`claude-coding.yml` / `claude-code-review.yml`）の Claude の認証はプロファイルに依らず
+> Workload Identity Federation である**（§3「CI の Claude 認証」）。CI に静的な秘密は登録しない。
 > Copilot は別系統（`.claude/` を読まない。専用の指示ファイルと環境セットアップを使う）。
 >
 > **このチェックボックスは「キットが選択を委ねている欄」である**（裁定 planning#339）。
@@ -47,7 +49,8 @@ worker を Codex 等へ差し替える場合や、失敗時の切り戻しを設
 | AI 自動 PR レビュー | `claude-code-review.yml` | `claude-code-review.yml` | Copilot code review |
 | AI 設定ファイル | `.claude/` ＋ `CLAUDE.md` | `.claude/` ＋ `CLAUDE.md` | `.github/copilot-instructions.md` |
 | 環境準備 | `.devcontainer/` ＋ SessionStart hook | 同左 | `.github/workflows/copilot-setup-steps.yml` |
-| 認証シークレット | `CLAUDE_CODE_OAUTH_TOKEN` | `ANTHROPIC_API_KEY` | （リポジトリで Copilot を有効化） |
+| ローカルの認証 | Claude Code へのログイン（サブスク） | `ANTHROPIC_API_KEY`（手元の環境変数） | （リポジトリで Copilot を有効化） |
+| CI（GitHub Actions）の認証 | Workload Identity Federation（秘密なし。§3） | 同左 | — |
 | 共通（CI / 生成物 / docs / generators / `AGENTS.md`） | ✓ | ✓ | ✓ |
 
 すべてのプロファイルで、CI（`ci` / `security` / `codeql`）・補助成果物生成（`changelog` / `openapi`）・
@@ -149,6 +152,28 @@ worker を Codex 等へ差し替える場合や、失敗時の切り戻しを設
    手順 2 で上書きするか、PAT をやめるならシークレットを削除する（`gh secret delete AUTOMATION_PR_TOKEN --repo endazon/microservices-platform`。
    削除すると従来の BLOCKED に戻る）。
 
+### CI の Claude 認証（Workload Identity Federation）
+
+［2026-12-08 追記 / IADR-0712］`claude-coding.yml` と `claude-code-review.yml` は、Anthropic への認証を **Workload Identity Federation（WIF）**で行う。
+ジョブが GitHub の OIDC トークン（audience `https://api.anthropic.com`）を得て、Anthropic の**短命なアクセストークン**へ
+交換する。**リポジトリに静的な秘密（`CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY`）を登録しない・ワークフローへ渡さない。**
+
+| 項目 | 内容 |
+| --- | --- |
+| ジョブの権限 | `id-token: write`（アクションが OIDC トークンを得るため）。2 つの AI のジョブだけが持つ |
+| アクションの入力 | `anthropic_federation_rule_id` / `anthropic_organization_id` / `anthropic_service_account_id` / `anthropic_workspace_id`。値は**識別子であって秘密ではない**ので、ワークフローに直に書く（2 つのワークフローで同じ値） |
+| 書かない入力 | `anthropic_api_key` / `claude_code_oauth_token`。🔴 **どちらかが空でないと、アクションは警告して WIF を使わない**（静的な秘密が優先される）。`anthropic_oidc_audience` も既定（`https://api.anthropic.com`）のまま書かない |
+| Anthropic 側の設定 | Console の federation rule・サービスアカウント・ワークスペース。**rule の条件がこのリポジトリの OIDC の subject（`repo:endazon/microservices-platform:…`）を許すこと**。条件はリポジトリの外にあり、PR の CI では確かめられない。最初の確かめは、変更を入れた PR 自身の `claude-review` の実行である |
+| 課金 | サービスアカウントが属する組織・ワークスペースに計上される（サブスクのクォータではない） |
+| fork の PR | トークンの権限が読み取りへ落とされ ID トークンを得られないので、認証は成立しない（従前の「secrets が渡らない」と同じ帰結） |
+
+- 識別子を変えるときは 2 つのワークフローを同時に直す（`scripts/scripts.repo.test.js` が、両者の一致・`id-token: write`・
+  4 つの入力の在りと形・静的な秘密の入力が無いことを固定する）。
+- 移行の前に登録していた Actions シークレット `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` は、ワークフローから参照されなくなる。
+  WIF での実行を確かめた後に、**利用者が**削除する（`gh secret delete <名前> --repo endazon/microservices-platform`。AI は値にも削除にも触れない）。
+- 401・federation・subject の不一致で落ちたときは、ワークフローではなく Console の rule の条件を見直す。静的な秘密を足して迂回しない
+  （足すと WIF が黙って外れ、長期の秘密が戻る）。
+
 ### プロファイル `claude-code`（サブスクリプション）
 
 | 対象 | 操作 |
@@ -156,18 +181,18 @@ worker を Codex 等へ差し替える場合や、失敗時の切り戻しを設
 | `.claude/` ＋ `CLAUDE.md` | そのまま使う（Claude Code が読み込む） |
 | `.github/workflows/claude-coding.example.yml` | `.example` を外して有効化（任意・GitHub 自律実装が必要なら） |
 | `.github/workflows/claude-code-review.example.yml` | 同上（自動 PR レビューが必要なら） |
-| シークレット | `claude setup-token` で OAuth トークンを発行し、`CLAUDE_CODE_OAUTH_TOKEN` を登録 |
+| ローカルの認証 | Claude Code CLI へサブスクのアカウントでログインする |
+| CI の認証 | 上の「CI の Claude 認証」（WIF）。シークレットは登録しない |
 
 ### プロファイル `api`（Anthropic API キー）
 
-`claude-code` と同じファイルを使う。違いはシークレットのみ。
+`claude-code` と同じファイルを使う。違いはローカルの認証と課金方式のみ。
 
 | 対象 | 操作 |
 | --- | --- |
 | `.claude/` ＋ `CLAUDE.md` / `claude*.example.yml` | `claude-code` と同じ手順で有効化 |
-| シークレット | `ANTHROPIC_API_KEY`（`sk-ant-api03-...`）を登録（従量課金） |
-
-> `CLAUDE_CODE_OAUTH_TOKEN` と `ANTHROPIC_API_KEY` は**どちらか一方のみ**を設定する（両方設定すると競合する）。
+| ローカルの認証 | 手元の環境変数 `ANTHROPIC_API_KEY`（`sk-ant-api03-...`。従量課金）。リポジトリへは書かない |
+| CI の認証 | 上の「CI の Claude 認証」（WIF）。シークレットは登録しない |
 
 ### プロファイル `copilot`（GitHub Copilot）
 

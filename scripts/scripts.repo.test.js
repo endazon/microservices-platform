@@ -8639,9 +8639,10 @@ ${r.stderr}`);
       'ci-latency-watch.yml:report-failure': { actions: 'read', issues: 'write' },
       // actions: read は mcp__github_ci__* の導入条件と `gh run list`（ワークフローの注記）
       // checks: read は判定のステップが同じ head の CI scripts-tests の check-run を読むため（IADR-0615 / #2184、IADR-0617 / #2206）
-      // IADR-0708: id-token: write は持たない（アクションは github_token を渡すと OIDC を求めない）
-      'claude-code-review.yml:claude-review': { actions: 'read', checks: 'read', issues: 'write', 'pull-requests': 'write' },
-      'claude-coding.yml:claude': { actions: 'read', contents: 'write', issues: 'write', 'pull-requests': 'write' },
+      // IADR-0712（IADR-0708 決定 1 を改定）: Anthropic への認証を Workload Identity Federation で行うので id-token: write を持つ
+      // （アクションが GitHub の OIDC トークンを Anthropic の短命トークンへ交換する。GitHub への認証は github_token のまま）
+      'claude-code-review.yml:claude-review': { actions: 'read', checks: 'read', 'id-token': 'write', issues: 'write', 'pull-requests': 'write' },
+      'claude-coding.yml:claude': { actions: 'read', contents: 'write', 'id-token': 'write', issues: 'write', 'pull-requests': 'write' },
       'codeql.yml:analyze': { actions: 'read', 'security-events': 'write' },
       'codeql.yml:report-failure': { actions: 'read', issues: 'write' },
       // #2026 / IADR-0625: live E2E の日次・dispatch の失敗の起票（ci-failure-issue.yml の呼び出し。#1588 と同じ範囲）
@@ -9847,14 +9848,14 @@ ${r.stderr}`);
     ok('#697: 認証の詳細が CLAUDE.md へ戻っていない（AI_SETUP.md が正本）', () => {
       const c = fs.readFileSync(path.join(REPO, CLAUDE), 'utf8');
       const setup = fs.readFileSync(path.join(REPO, 'AI_SETUP.md'), 'utf8');
-      assert.ok(
-        !c.includes('CLAUDE_CODE_OAUTH_TOKEN'),
-        'CLAUDE.md に認証シークレットの詳細が戻っている（AI_SETUP.md と重複する）',
-      );
-      assert.ok(
-        setup.includes('CLAUDE_CODE_OAUTH_TOKEN'),
-        'AI_SETUP.md から認証シークレットが消えた。正本を壊している',
-      );
+      // IADR-0712: CI の認証は Workload Identity Federation へ移った。CLAUDE.md へは旧い秘密の名前も WIF の入力も書かない。
+      for (const n of ['CLAUDE_CODE_OAUTH_TOKEN', 'anthropic_federation_rule_id', 'fdrl_']) {
+        assert.ok(!c.includes(n), `CLAUDE.md に認証の詳細（${n}）が戻っている（AI_SETUP.md と重複する）`);
+      }
+      // 正本（AI_SETUP.md）は WIF の入力と id-token: write を書き、旧い秘密を CI に登録しないことを名指しで書く。
+      for (const n of ['anthropic_federation_rule_id', 'id-token: write', 'CLAUDE_CODE_OAUTH_TOKEN']) {
+        assert.ok(setup.includes(n), `AI_SETUP.md から CI の認証の記述（${n}）が消えた。正本を壊している`);
+      }
     });
 
     ok('#697: 冒頭の規範（技術スタック別ルールへ追記）が残っている', () => {
@@ -21335,7 +21336,10 @@ esac
   }
 
   // --- NFR(セキュリティ) / IADR-0708: AI のジョブの権限と bot の PR の扱い・第三者のイメージの走査と更新の通知 ---
-  // 1. claude-code-review / claude-coding のジョブは id-token: write を持たない（JOB_SCOPES の表でも固定。ここは陰性対照つきの言明）。
+  // 1. ［IADR-0712 で改定］claude-code-review / claude-coding のジョブは Anthropic への認証を Workload Identity Federation で行う。
+  //    id-token: write を持ち、claude-code-action の step に federation の 4 つの入力（両ファイルで同じ値）を渡し、
+  //    静的な秘密の入力（anthropic_api_key / claude_code_oauth_token）を渡さない（併記するとアクションはそちらを使い WIF を使わない）。
+  //    JOB_SCOPES の表でも id-token を固定する。ここは陰性対照つきの言明。
   // 2. claude-review は作成者か起動した者が bot の PR では走らない。止め方はジョブ単位の if（check は skipped＝合格）で、
   //    ステップの exit 1 ではない。ジョブ名・起動の types は変えない。allowed_bots は '*' にしない。
   // 3. 第三者のイメージの走査は週次・dispatch で SARIF を code scanning へ上げる。対象は check-image-digests.js --scan-targets。
@@ -21354,10 +21358,59 @@ esac
     };
     const codeOf = (text) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 
-    const reviewIssues = (text) => {
+    // IADR-0712: WIF の 4 つの入力。値は識別子（秘密ではない）で、両ワークフローが同じ federation rule を使う。
+    const WIF_INPUTS = ['anthropic_federation_rule_id', 'anthropic_organization_id', 'anthropic_service_account_id', 'anthropic_workspace_id'];
+    const WIF_SHAPE = {
+      anthropic_federation_rule_id: /^fdrl_[A-Za-z0-9]+$/,
+      anthropic_organization_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      anthropic_service_account_id: /^svac_[A-Za-z0-9]+$/,
+      anthropic_workspace_id: /^wrkspc_[A-Za-z0-9]+$/,
+    };
+    /** claude-code-action の step の with: を { 入力: 値 } で返す（コメント行は除いて読む）。step が無ければ null。 */
+    const actionWith = (text) => {
+      const lines = codeOf(text).split('\n');
+      const at = lines.findIndex((l) => /^\s+uses: anthropics\/claude-code-action@/.test(l));
+      if (at < 0) return null;
+      const stepIndent = /^\s*/.exec(lines[at])[0].length;
+      const w = lines.findIndex((l, i) => i > at && /^\s+with:\s*$/.test(l) && /^\s*/.exec(l)[0].length === stepIndent);
+      if (w < 0) return {};
+      const out = {};
+      for (let i = w + 1; i < lines.length; i++) {
+        if (lines[i].trim() === '') continue;
+        const ind = /^\s*/.exec(lines[i])[0].length;
+        if (ind <= stepIndent) break;
+        const m = /^\s+([a-z_]+):\s*(.*)$/.exec(lines[i]);
+        if (m && ind === stepIndent + 2) out[m[1]] = m[2].trim();
+      }
+      return out;
+    };
+    /** 認証の形の違反（両ワークフロー共通）。 */
+    const authIssues = (text) => {
       const out = [];
       const code = codeOf(text);
-      if (/^\s+id-token:\s*write\s*$/m.test(code)) out.push('id-token: write を持つ');
+      if (!/^\s+id-token:\s*write\s*$/m.test(code)) out.push('id-token: write を持たない（WIF が OIDC トークンを得られない）');
+      const w = actionWith(text);
+      if (w === null) return [...out, 'claude-code-action の step が無い'];
+      for (const k of WIF_INPUTS) {
+        if (!w[k]) out.push(`WIF の入力 ${k} が無い`);
+        else if (!WIF_SHAPE[k].test(w[k])) out.push(`WIF の入力 ${k} の値が識別子の形でない（${w[k]}）`);
+      }
+      for (const k of ['anthropic_api_key', 'claude_code_oauth_token']) {
+        if (k in w) out.push(`静的な秘密の入力 ${k} を渡している（アクションはそちらを使い WIF を使わない）`);
+      }
+      if (/secrets\.(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)\b/.test(code)) out.push('静的な秘密（CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY）を参照している');
+      return out;
+    };
+    /** 2 つのワークフローが同じ federation の値を渡すこと。 */
+    const wifMismatch = (review, coding) => {
+      const a = actionWith(review) || {};
+      const b = actionWith(coding) || {};
+      return WIF_INPUTS.filter((k) => a[k] !== b[k]).map((k) => `${k} が 2 つのワークフローで違う`);
+    };
+
+    const reviewIssues = (text) => {
+      const out = authIssues(text);
+      const code = codeOf(text);
       if (!/^ {2}claude-review:\s*$/m.test(code)) out.push('ジョブ名 claude-review が無い');
       if (!/^ {4}types: \[opened, synchronize, reopened\]\s*$/m.test(code)) out.push('pull_request の types が変わった');
       const jobIf = (/^ {4}if: (.+)$/m.exec(code.slice(code.indexOf('  claude-review:'))) || [])[1] || '';
@@ -21367,18 +21420,42 @@ esac
       if (/\[bot\][^\n]*\n[^\n]*exit 1/.test(code) || /user\.login[\s\S]{0,200}exit 1/.test(code)) out.push('bot の PR をステップの exit 1 で止めている（check が赤になる）');
       return out;
     };
-    const codingIssues = (text) => (/^\s+id-token:\s*write\s*$/m.test(codeOf(text)) ? ['claude-coding.yml が id-token: write を持つ'] : []);
+    const codingIssues = (text) => authIssues(text);
 
-    ok('IADR-0708: claude-review は id-token を持たず、bot の PR はジョブの if で走らせない（ジョブ名・types は不変）', () => {
-      assert.deepStrictEqual(reviewIssues(readR8('.github/workflows/claude-code-review.yml')), []);
-      assert.deepStrictEqual(codingIssues(readR8('.github/workflows/claude-coding.yml')), []);
+    ok('IADR-0708 / IADR-0712: AI のジョブは WIF で認証し（id-token: write・federation の 4 入力・静的な秘密なし）、bot の PR はジョブの if で走らせない（ジョブ名・types は不変）', () => {
+      const r = readR8('.github/workflows/claude-code-review.yml');
+      const c = readR8('.github/workflows/claude-coding.yml');
+      assert.deepStrictEqual(reviewIssues(r), []);
+      assert.deepStrictEqual(codingIssues(c), []);
+      assert.deepStrictEqual(wifMismatch(r, c), []);
+      // 読み取りの門（with: を読めずに 0 件で通る形を止める）
+      assert.ok(Object.keys(actionWith(r)).length >= 8 && Object.keys(actionWith(c)).length >= 5, 'claude-code-action の with: を読めていない');
     });
 
-    ok('IADR-0708 陰性対照: id-token を戻す・bot の除外を外す・allowed_bots を * に戻す・ジョブ名を変えると赤', () => {
+    ok('IADR-0708 / IADR-0712 陰性対照: id-token を外す・秘密の入力を戻す・federation の入力を消す／変える・bot の除外を外す・allowed_bots を * に戻す・ジョブ名を変えると赤', () => {
       const t = readR8('.github/workflows/claude-code-review.yml');
-      const perm = '      issues: write\n';
-      assert.ok(t.includes(perm));
-      assert.ok(reviewIssues(mutR8(t, perm, perm + '      id-token: write\n')).includes('id-token: write を持つ'));
+      const idt = '      id-token: write\n';
+      assert.ok(t.includes(idt));
+      assert.ok(reviewIssues(mutR8(t, idt, '')).some((e) => /id-token: write を持たない/.test(e)));
+      const rule = '          anthropic_federation_rule_id: ';
+      assert.ok(t.includes(rule));
+      for (const [name, line] of [
+        ['claude_code_oauth_token', '          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n'],
+        ['anthropic_api_key', '          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}\n'],
+      ]) {
+        const errs = reviewIssues(mutR8(t, rule, line + rule));
+        assert.ok(errs.some((e) => e.includes(`静的な秘密の入力 ${name}`)), `${name} を戻しても赤にならない: ${errs.join(' / ')}`);
+        assert.ok(errs.some((e) => /静的な秘密（/.test(e)));
+      }
+      // 値が空でも入力を書いた時点で赤（空なら今は無害だが、秘密を入れれば WIF を黙って外す形になる）
+      assert.ok(reviewIssues(mutR8(t, rule, "          anthropic_api_key: ''\n" + rule)).some((e) => e.includes('静的な秘密の入力 anthropic_api_key')));
+      for (const k of WIF_INPUTS) {
+        const re = new RegExp(`^ {10}${k}: .*\\n`, 'm');
+        assert.ok(reviewIssues(mutR8(t, re, '')).includes(`WIF の入力 ${k} が無い`), `${k} を消しても赤にならない`);
+      }
+      assert.ok(reviewIssues(mutR8(t, /^( {10}anthropic_workspace_id: ).*$/m, '$1${{ secrets.ANTHROPIC_WORKSPACE }}')).some((e) => /anthropic_workspace_id の値が識別子の形でない/.test(e)));
+      // コメントへ退避しただけでは入力にならない（コメント行は読まない）
+      assert.ok(reviewIssues(mutR8(t, rule, '          # anthropic_federation_rule_id: ')).includes('WIF の入力 anthropic_federation_rule_id が無い'));
       const author = "&& !endsWith(github.event.pull_request.user.login, '[bot]') ";
       assert.ok(t.includes(author));
       assert.ok(reviewIssues(mutR8(t, author, '')).includes('ジョブの if が bot の作成者を除いていない'));
@@ -21388,7 +21465,11 @@ esac
       assert.ok(reviewIssues(mutR8(t, "allowed_bots: ''", "allowed_bots: '*'")).includes("allowed_bots が '*'"));
       assert.ok(reviewIssues(mutR8(t, '  claude-review:\n', '  review:\n')).length > 0);
       const c = readR8('.github/workflows/claude-coding.yml');
-      assert.ok(codingIssues(mutR8(c, '      issues: write\n', '      issues: write\n      id-token: write\n')).length === 1);
+      assert.ok(codingIssues(mutR8(c, idt, '')).some((e) => /id-token: write を持たない/.test(e)));
+      assert.ok(codingIssues(mutR8(c, rule, '          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n' + rule)).some((e) => e.includes('静的な秘密の入力 claude_code_oauth_token')));
+      assert.ok(codingIssues(mutR8(c, /^ {10}anthropic_service_account_id: .*\n/m, '')).includes('WIF の入力 anthropic_service_account_id が無い'));
+      // 片方だけ別の federation rule を指すと赤
+      assert.deepStrictEqual(wifMismatch(t, mutR8(c, /^( {10}anthropic_federation_rule_id: ).*$/m, '$1fdrl_01OtherRule')), ['anthropic_federation_rule_id が 2 つのワークフローで違う']);
     });
 
     const scanIssues = (text) => {

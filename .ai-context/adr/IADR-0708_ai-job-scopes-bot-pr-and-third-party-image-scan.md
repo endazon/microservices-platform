@@ -2,10 +2,10 @@
 title: IADR-0708 AI のジョブは id-token を持たず、AI レビューは作成者か起動した者が bot の PR では走らせない（check は skipped）。配備する第三者のイメージは週次で走査して結果を Security タブだけに上げ（issue・ログ・ジョブの成否に出さない）、更新は Dependabot の docker で知らせる
 type: impl-adr
 status: Accepted
-related_ids: [NFR-18, IADR-0232, IADR-0584, IADR-0514, IADR-0203, IADR-0581]
+related_ids: [NFR-18, IADR-0232, IADR-0584, IADR-0514, IADR-0203, IADR-0581, IADR-0712]
 author: claude
 created: 2026-11-08
-updated: 2026-11-08
+updated: 2026-12-08
 related_specs:
   - ../specs/20261108_ci-review-perms-image-scan.md
 ---
@@ -61,6 +61,12 @@ related_specs:
 4. 更新の通知は Dependabot の docker（`/deploy/cloud/**`・1 本の PR へまとめる）。棲み分け（IADR-0203 / IADR-0581）の「Dependabot が持つ生態系」に docker を足す。
    同じイメージの他の参照（`deploy/local/`・compose・helm values）は手順書で揃え、片側だけの更新は `[digest-mismatch]` が止める。
 5. 手順書は `docs/operations/third-party-image-scan-runbook.md`。
+
+> **［2026-12-08 追記 / IADR-0712］決定 1 は [IADR-0712](./IADR-0712_claude-ci-workload-identity-federation.md) で部分改定された。**
+> Anthropic への認証を静的な秘密から Workload Identity Federation へ移したため、2 つの AI のジョブは `id-token: write` を持つ
+> （本決定が予め定めた「workload identity を使うなら改定して戻す」の場合に当たる）。`scripts.repo.test.js` の JOB_SCOPES と言明は
+> 「持たない」から「持つ・federation の 4 つの入力を渡す・静的な秘密の入力を渡さない」へ改めた。
+> 改定はこの 1 点に限り、決定 2〜5 は本 IADR が引き続き有効である（したがって状態は `Accepted` のまま）。上記本文は 2026-11-08 時点の決定としてそのまま残す。
 
 ## 代替案
 

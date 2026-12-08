@@ -83,7 +83,7 @@ has_profile copilot && WANT_COPILOT=1
 if [ "$WANT_CLAUDE" -eq 1 ]; then
   enable_example ".github/workflows/claude-coding.example.yml"
   enable_example ".github/workflows/claude-code-review.example.yml"
-  log "Claude 系を有効化。シークレットは claude-code=CLAUDE_CODE_OAUTH_TOKEN / api=ANTHROPIC_API_KEY を登録（AI_SETUP.md 参照）"
+  log "Claude 系を有効化。CI の認証は Workload Identity Federation（シークレットは登録しない。Anthropic 側の federation rule の設定は AI_SETUP.md 参照）"
 fi
 
 # --- Copilot ---

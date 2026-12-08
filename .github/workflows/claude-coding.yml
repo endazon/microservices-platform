@@ -7,13 +7,13 @@
 # 有効化（このファイルは .example。AI_SETUP.md のプロファイルに従って有効化する）:
 #   - 拡張子から .example を外す（git mv claude-coding.example.yml claude-coding.yml）。
 #     scripts/apply-profile.sh claude-code / api でも自動化できる。
-#   - 認証シークレットを「どちらか一方のみ」登録する
-#     （GitHub → Settings → Secrets and variables → Actions → New repository secret）:
-#       * Claude Code サブスクリプション（Pro/Max）: ローカルで `claude setup-token` を実行し
-#         OAuth トークン（sk-ant-oat01-...）を発行して CLAUDE_CODE_OAUTH_TOKEN に登録する。
-#         利用は購読プランのクォータに計上され、API キーは不要。
-#       * Anthropic API: ANTHROPIC_API_KEY（sk-ant-api03-...）を登録する（従量課金）。
-#     両方を設定しないこと（静的クレデンシャルが競合する）。未設定の方は空文字となり無視される。
+#   - Anthropic への認証は Workload Identity Federation（WIF）で行う（NFR-18, IADR-0712）。
+#     ジョブが GitHub の OIDC トークン（audience https://api.anthropic.com）を Anthropic の短命なアクセストークンへ
+#     交換する。静的な秘密（CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY）は登録しない・渡さない
+#     （渡すとそちらが優先され、アクションは WIF を使わない）。
+#     要るのは、ジョブの `id-token: write` と、下の with: の 4 つの識別子（federation rule・組織・サービスアカウント・
+#     ワークスペース。秘密ではない）。federation rule の条件（このリポジトリの subject を許すこと）は Anthropic の
+#     Console 側が持つ。手順は AI_SETUP.md。
 #   - Issue / PR のコメント、PR レビューコメント、Issue 本文で「@claude ...」と書くと起動する
 #   - このファイルは実装リポジトリ直下の .github/workflows/ に配置されたときのみ有効
 #
@@ -67,7 +67,10 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-      # NFR, IADR-0708: id-token: write は持たない（claude-code-review.yml と同じ理由。github_token を渡すとアクションは OIDC を求めない）。
+      # NFR-18, IADR-0712（IADR-0708 決定 1 を改定）: Anthropic への認証を Workload Identity Federation で行うので
+      # id-token: write を持つ（claude-code-review.yml と同じ理由）。アクションは Claude のセッションの env から
+      # ACTIONS_ID_TOKEN_REQUEST_URL / ACTIONS_ID_TOKEN_REQUEST_TOKEN を消す（AI の道具がそのまま OIDC トークンを発行する経路は無い）。
+      id-token: write
       # claude-code-review.example.yml と同じ理由（mcp__github_ci__* サーバーの導入条件）。
       # 実装セッションでは、自分が出した PR の CI 失敗を自分で読んで直すために要る。
       # 注: ツール許可に additional_permissions は使わない（あれはアプリトークンのスコープ用）。
@@ -130,10 +133,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # 認証はどちらか一方のみ設定する（未設定の方は空文字で無視される）:
-          #   サブスク = CLAUDE_CODE_OAUTH_TOKEN / API = ANTHROPIC_API_KEY
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # 認証: Workload Identity Federation（GitHub OIDC → Anthropic の短命アクセストークン）。静的な秘密は使わない。
+          # anthropic_api_key / claude_code_oauth_token を併記するとそちらが優先され WIF が使われない（アクションが警告して無視する）ので書かない。
+          anthropic_federation_rule_id: fdrl_01Mak181wBd3Tdrxg5UJZief
+          anthropic_organization_id: cbae0f46-4991-4a6b-af5b-60a42fd3f395
+          anthropic_service_account_id: svac_018SAEHUoCk8hTntZc9pq9RY
+          anthropic_workspace_id: wrkspc_01X5UU9nc3dkq5RENEhYxQ1v
           # GitHub API アクセス用トークン（MCP GitHub ツール・スティッキーコメント投稿に必要）
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # 既定モデル: 変更可（レビュー用途は claude-sonnet-5-5 も可）
