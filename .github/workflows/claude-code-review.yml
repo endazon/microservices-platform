@@ -8,9 +8,12 @@
 #
 # 有効化（このファイルは .example。AI_SETUP.md のプロファイルに従って有効化する）:
 #   - 拡張子から .example を外す（git mv claude-code-review.example.yml claude-code-review.yml）。
-#   - 認証シークレットを「どちらか一方のみ」登録する:
-#       * Claude Code サブスクリプション: CLAUDE_CODE_OAUTH_TOKEN（`claude setup-token` で発行）
-#       * Anthropic API: ANTHROPIC_API_KEY（従量課金）
+#   - Anthropic への認証は Workload Identity Federation（WIF）で行う（NFR-18, IADR-0712）。
+#     ジョブが GitHub の OIDC トークン（audience https://api.anthropic.com）を Anthropic の短命なアクセストークンへ
+#     交換する。静的な秘密（CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY）は登録しない・渡さない。
+#     要るのは、ジョブの `id-token: write` と、下の with: の 4 つの識別子（federation rule・組織・サービスアカウント・
+#     ワークスペース。秘密ではない）。federation rule の条件（このリポジトリの subject を許すこと）は Anthropic の
+#     Console 側が持つ。手順は AI_SETUP.md。
 #   - このファイルは実装リポジトリ直下の .github/workflows/ に配置されたときのみ有効
 #
 # モデル:
@@ -76,9 +79,13 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-      # NFR, IADR-0708: id-token: write は持たない。アクションは github_token を渡すとその値を使い、OIDC（App トークンへの
-      # 交換）を求めない。Anthropic への認証も API キー／OAuth トークンで、workload identity・Bedrock・Vertex を使わない
-      # （使うなら IADR を改定して戻す）。claude-coding.yml も同じ。scripts.repo.test.js の JOB_SCOPES が固定する。
+      # NFR-18, IADR-0712（IADR-0708 決定 1 を改定）: Anthropic への認証を Workload Identity Federation で行うので
+      # id-token: write を持つ（アクションが core.getIDToken で GitHub の OIDC トークンを得て、Anthropic の短命トークンへ交換する）。
+      # GitHub への認証は従前どおり github_token で、OIDC を App トークンへの交換には使わない。
+      # アクションは Claude のセッションの env から ACTIONS_ID_TOKEN_REQUEST_URL / ACTIONS_ID_TOKEN_REQUEST_TOKEN を消すので、
+      # AI の道具がそのまま OIDC トークンを発行する経路は無い（残余は IADR-0712）。claude-coding.yml も同じ。
+      # scripts.repo.test.js の JOB_SCOPES と IADR-0712 の言明が固定する。
+      id-token: write
       # CI の状態・ログを参照するために必要。2 か所が同時にこれへ依存する:
       #   1. アクションが注入する mcp__github_ci__* サーバー。導入前にワークフロートークンが
       #      actions: read を持つか実際に検証し、無ければ「Skipping CI server installation」と
@@ -159,10 +166,12 @@ jobs:
           BASH_DEFAULT_TIMEOUT_MS: "600000"
           BASH_MAX_TIMEOUT_MS: "900000"
         with:
-          # 認証はどちらか一方のみ設定する（未設定の方は空文字で無視される）:
-          #   サブスク = CLAUDE_CODE_OAUTH_TOKEN / API = ANTHROPIC_API_KEY
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # 認証: Workload Identity Federation（GitHub OIDC → Anthropic の短命アクセストークン）。静的な秘密は使わない。
+          # anthropic_api_key / claude_code_oauth_token を併記するとそちらが優先され WIF が使われない（アクションが警告して無視する）ので書かない。
+          anthropic_federation_rule_id: fdrl_01Mak181wBd3Tdrxg5UJZief
+          anthropic_organization_id: cbae0f46-4991-4a6b-af5b-60a42fd3f395
+          anthropic_service_account_id: svac_018SAEHUoCk8hTntZc9pq9RY
+          anthropic_workspace_id: wrkspc_01X5UU9nc3dkq5RENEhYxQ1v
           # GitHub API アクセス用トークン（MCP GitHub ツール・スティッキーコメント投稿に必要）
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # NFR, IADR-0708: bot からの起動は受け付けない（既定の空）。bot の PR はジョブの if で走らせないので、
@@ -181,8 +190,9 @@ jobs:
           # Read はリポジトリ内の docs/ 仕様書・.ai-context/adr/ の実装 ADR の参照に必要
           # （本リポジトリは planning submodule を持たない。ADR-0048 決定 2）。
           # 安全性の注記: 下のビルド/テスト許可は PR のコードを**実行**する。fork からの
-          # pull_request では secrets が渡らずアクションの認証自体が成立しない（＝実質
-          # 同一リポの PR のみが対象）ため既定では許容範囲だが、公開リポジトリで fork の
+          # pull_request ではトークンの権限が読み取りへ落とされ OIDC の ID トークンを得られない（IADR-0712。
+          # GitHub の文書の挙動で、本リポでは実測していない）ため、アクションの認証自体が成立しない（＝実質
+          # 同一リポの PR のみが対象）。既定では許容範囲だが、公開リポジトリで fork の
           # レビューまで走らせる運用にする場合は、実行系（dotnet test / node 等）を外すか
           # pull_request_target を使わない構成を維持すること。
           # 書き込み系の git（commit / push / reset 等）はレビューには不要なので入れない。

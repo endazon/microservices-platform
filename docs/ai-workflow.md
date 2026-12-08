@@ -1,7 +1,7 @@
 <!-- trace:
 adrs: [ADR-0048, ADR-0118]
-iadrs: [IADR-0635, IADR-0067, IADR-0180, IADR-0232, IADR-0240, IADR-0470, IADR-0505, IADR-0507, IADR-0508, IADR-0568, IADR-0578, IADR-0625, IADR-0708]
-specs: [20261108_ci-review-perms-image-scan, 20261030_2148_ci-deploy-details, 20261025_2244_e2e-live-paths-system-under-test, 20261022_ci-workflow-trust-and-injection-hardening, 20261012_1910_static-checks-off-critical-path, 20261008_1796_integration-gate-hardening, 20261008_1788_integration-all-skip-gate, 20261007_1768_codeowners-static-checks-gate, 20261001_1686_ci-build-artifact-reuse, 20260928_issue-1686_knowledge-test-sharding, 20260927_issue-1617_t25-chance-red-rerun-and-monthly-summary, 20260926_issue-1588_grafana-rule-verify-and-workflow-read-scopes, 20260926_1581_workflow-token-permissions, 20260926_issue-1551_submodule-backend-pr-ci, 20260909_issue-1345-1348_ci-governance-audit-followups, 20261020_2005_age-apkindex-watch, 20261024_2026_e2e-live-workflow]
+iadrs: [IADR-0635, IADR-0067, IADR-0180, IADR-0232, IADR-0240, IADR-0470, IADR-0505, IADR-0507, IADR-0508, IADR-0568, IADR-0578, IADR-0625, IADR-0708, IADR-0712]
+specs: [20261208_claude-ci-workload-identity-federation, 20261108_ci-review-perms-image-scan, 20261030_2148_ci-deploy-details, 20261025_2244_e2e-live-paths-system-under-test, 20261022_ci-workflow-trust-and-injection-hardening, 20261012_1910_static-checks-off-critical-path, 20261008_1796_integration-gate-hardening, 20261008_1788_integration-all-skip-gate, 20261007_1768_codeowners-static-checks-gate, 20261001_1686_ci-build-artifact-reuse, 20260928_issue-1686_knowledge-test-sharding, 20260927_issue-1617_t25-chance-red-rerun-and-monthly-summary, 20260926_issue-1588_grafana-rule-verify-and-workflow-read-scopes, 20260926_1581_workflow-token-permissions, 20260926_issue-1551_submodule-backend-pr-ci, 20260909_issue-1345-1348_ci-governance-audit-followups, 20261020_2005_age-apkindex-watch, 20261024_2026_e2e-live-workflow]
 issues: [#2148, #2244, #1910, #1796, #1775, #1788, #1768, #1686, #1617, #1588, #1581, #1551, #268, #719, #783, #1019, #1345, #1346, #1347, #1348, #1352, #2005, #2026, planning#286]
 -->
 
@@ -42,7 +42,7 @@ Pull Request
 - [ ] 計画リポ（`project-planning`）を参照できる（**本リポは planning に依存しない**）。GitHub 上の URL または隣接クローン（既定 `../project-planning`）で計画書の該当 ID を開いて確認する。
 - [ ] `AI_SETUP.md` で利用可能な AI を宣言し、`bash scripts/apply-profile.sh <profile>` を実行済みである。
 - [ ] CI 系を有効化済みである（`ci.example.yml` / `codeql.example.yml` の `.example` を外す）。
-- [ ] GitHub Secrets（`CLAUDE_CODE_OAUTH_TOKEN` か `ANTHROPIC_API_KEY`）を登録済みである（Copilot 利用時はリポジトリで Copilot を有効化）。
+- [ ] Claude の CI 認証（Workload Identity Federation）の Anthropic 側の設定（federation rule がこのリポジトリを許すこと）が済んでいる。GitHub Secrets に Claude の静的な秘密は登録しない（手順は `AI_SETUP.md`。Copilot 利用時はリポジトリで Copilot を有効化）。
 - [ ] 環境セットアップ（`scripts/setup.sh`）が通り、ビルド・テストが実走できる。
 
 **最初に `AI_SETUP.md` で利用可能な AI（プロファイル）を宣言する。** プロファイルにより有効化するファイルとシークレットが変わる。
@@ -58,10 +58,10 @@ git mv .github/workflows/codeql.example.yml .github/workflows/codeql.yml
 
 `security.yml`・`changelog.yml`・`openapi.yml` はそのまま有効。ベンダー起動系はプロファイルで分岐する。
 
-| プロファイル | 有効化するファイル | シークレット |
+| プロファイル | 有効化するファイル | CI の認証 |
 | --- | --- | --- |
-| `claude-code`（サブスク） | `claude-coding.example.yml` / `claude-code-review.example.yml` | `CLAUDE_CODE_OAUTH_TOKEN`（`claude setup-token`） |
-| `api` | 同上 | `ANTHROPIC_API_KEY` |
+| `claude-code`（サブスク） | `claude-coding.example.yml` / `claude-code-review.example.yml` | Workload Identity Federation（`id-token: write` と 4 つの識別子。秘密は登録しない） |
+| `api` | 同上 | 同上（プロファイルの違いはローカルの認証と課金だけ） |
 | `copilot` | `copilot-setup-steps.example.yml` | （リポジトリで Copilot を有効化） |
 
 ```bash
@@ -100,7 +100,7 @@ bash scripts/apply-profile.sh copilot
 
 | 目的 | ツール / 設定 | 備考 |
 | --- | --- | --- |
-| AI 実装の起動（Claude） | `anthropics/claude-code-action`（`claude-coding.yml` / `claude-code-review.yml`） | サブスク=`CLAUDE_CODE_OAUTH_TOKEN` / API=`ANTHROPIC_API_KEY` のいずれか。🔴 **40 桁の commit SHA で固定する。浮動タグへ戻さない**（上流が壊れた版を指した瞬間に必須チェックが全 PR で落ちる。固定と 2 か所の一致は `check-ai-workflow-config.js` が検査する） |
+| AI 実装の起動（Claude） | `anthropics/claude-code-action`（`claude-coding.yml` / `claude-code-review.yml`） | Anthropic への認証は Workload Identity Federation（GitHub の OIDC トークンを短命なアクセストークンへ交換する。`anthropic_api_key` / `claude_code_oauth_token` を併記すると WIF が使われないので書かない）。🔴 **40 桁の commit SHA で固定する。浮動タグへ戻さない**（上流が壊れた版を指した瞬間に必須チェックが全 PR で落ちる。固定と 2 か所の一致は `check-ai-workflow-config.js` が検査する） |
 | AI 実装の起動（Copilot） | Copilot coding agent（Issue 割当）＋ `copilot-setup-steps.yml` | リポジトリで Copilot を有効化 |
 | 対話的に AI 実装 | Claude Code（CLI / Web / IDE）/ Copilot（IDE） | Web は SessionStart hook（`scripts/setup.sh`）で環境準備 |
 | 再現可能な環境 | devcontainer / GitHub Codespaces（`.devcontainer/`） | AI がビルド・テストを実走できる |
@@ -273,12 +273,12 @@ $ gh api -X PUT repos/<owner>/<repo>/branches/develop/protection \
    `origin` をトークン入りの URL へ書き換えるため、同じトークンが `.git/config` に残る（手順の環境変数にも在る）。
    設定は規則を一律に保つために残しており、トークンを縛っているのはジョブの権限の範囲とジョブ終了での失効である。
 
-`contents: read` 以外のスコープを持つジョブ（2026-11-08 時点）:
+`contents: read` 以外のスコープを持つジョブ（2026-12-08 時点）:
 
 | ジョブ | 書き込み | 読み取り（`contents` 以外） | 何に使うか |
 | --- | --- | --- | --- |
-| `claude-code-review.yml` の `claude-review` | `pull-requests` / `issues` | `actions` / `checks` | レビューのスティッキーコメント・レビュー・issue の起票。CI の状態を読む道具の導入条件。`id-token` は持たない（アクションへトークンを渡すので要らない）。作成者か起動した者が bot の PR では走らない（check は skipped＝合格。bot の PR の確認は人のレビュー） |
-| `claude-coding.yml` の `claude` | `contents` / `pull-requests` / `issues` | `actions` | 実装ブランチの push・PR / issue へのコメント。自分の PR の CI 失敗を読む。`id-token` は持たない |
+| `claude-code-review.yml` の `claude-review` | `pull-requests` / `issues` | `actions` / `checks` | レビューのスティッキーコメント・レビュー・issue の起票。CI の状態を読む道具の導入条件。`id-token: write`（Anthropic への認証の Workload Identity Federation。アクションは AI のセッションの環境から ID トークンの発行の変数を消す）。作成者か起動した者が bot の PR では走らない（check は skipped＝合格。bot の PR の確認は人のレビュー） |
+| `claude-coding.yml` の `claude` | `contents` / `pull-requests` / `issues` | `actions` | 実装ブランチの push・PR / issue へのコメント。自分の PR の CI 失敗を読む。`id-token: write`（レビューと同じ Workload Identity Federation） |
 | `changelog.yml` の `changelog` | `contents` / `pull-requests` | — | 更新ブランチの push・更新 PR・タグ時の Release |
 | `openapi.yml` の `openapi` | `contents` / `pull-requests` | — | 更新ブランチの push・更新 PR |
 | `obsidian-plugin-release.yml` の `release` | `contents` | — | Release と資産 |
@@ -312,7 +312,7 @@ PR の CI ではこれらの権限が足りているかを確かめられない�
 | スラッシュコマンド（`/new-spec` 等）が出ない | repo-template の `.claude/` をリポ直下にコピーしたか確認し、Claude Code を再起動して読み直す。 |
 | 計画書（`projects/<name>`）を参照できない | 本リポは planning に依存しない。隣接クローン（既定 `../project-planning`）を用意するか、GitHub 上の URL で該当ページを開いて確認する。 |
 | CI / AI ワークフローが起動しない | `.example` を外して有効化したか（`scripts/apply-profile.sh`）、必要な Secrets を登録したか確認する。Actions のログでトリガ条件を確認する。 |
-| `@claude` が反応しない | `claude-coding.yml` が有効化済みか、`CLAUDE_CODE_OAUTH_TOKEN` か `ANTHROPIC_API_KEY` のいずれかが登録済みかを確認する。加えて、`@claude` を書いた本文（コメント・レビュー・issue）の書き手が OWNER / MEMBER / COLLABORATOR であることを確かめる（それ以外の書き手の本文では起動しない。issue を割り当てても、issue 本文の書き手が該当しなければ起動しない）。 |
+| `@claude` が反応しない | `claude-coding.yml` が有効化済みかを確認する。実行が認証（401・federation・subject の不一致）で落ちているなら、Anthropic の Console の federation rule がこのリポジトリの OIDC の subject を許しているかを見る（静的な秘密を足して迂回しない。`AI_SETUP.md`）。加えて、`@claude` を書いた本文（コメント・レビュー・issue）の書き手が OWNER / MEMBER / COLLABORATOR であることを確かめる（それ以外の書き手の本文では起動しない。issue を割り当てても、issue 本文の書き手が該当しなければ起動しない）。 |
 | ビルド・テストが C#/.NET 前提で合わない | 技術スタック別の差し替え対象（`ci.yml` / `setup.sh` / `.devcontainer/` / `settings.json` の permissions）を使用言語へ直す。一覧は計画リポの `tools/impl-handoff-kit/README.md`「技術スタック別の差し替え対象」。 |
 
 ## 安全に任せるための原則

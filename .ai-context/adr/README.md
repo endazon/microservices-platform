@@ -789,3 +789,4 @@
 | [IADR-0709](./IADR-0709_cloud-egress-per-source-otlp-sender-identity.md) | クラウドの外向きの中継の許可表を送り元ごと（受け口のポートで名乗る）にし、API サーバーへの出の番地を名指し、collector が OTLP の送り手を送り元の Pod で確かめる | Accepted |
 | [IADR-0710](./IADR-0710_cloud-backup-heartbeat-pinned-shell-audit-manifest-operator-ttl-openapi.md) | クラウドのバックアップの回の結果を外の check へ送る。手で打つ配備の段はシェルごと宛先のクラスタへ固定する。オーナー用の secret_id を期限つきにし期限を警報で見る。平文の age の識別子の既定を enforce にする。監査の記録の目録を日次でノードの外へ送る。LLM ゲートウェイの OpenAPI の文書は開発の環境でだけ出す | Accepted |
 | [IADR-0711](./IADR-0711_dependabot-docker-no-major-per-image-openbao-272.md) | Dependabot の docker は大版を出さず、0.x の製品と chart と対の製品は小版も出さず、collector は名指しで止め、1 イメージ 1 本の PR（修正版と小版は別の group）にする。OpenBao を 2.7.2 へ上げ、Keycloak 26.8 は上げない | Accepted |
+| [IADR-0712](./IADR-0712_claude-ci-workload-identity-federation.md) | CI の Claude の認証を静的な秘密から Workload Identity Federation へ移し、2 つの AI のジョブに id-token を戻す（IADR-0708 決定 1 の部分改定） | Accepted |
